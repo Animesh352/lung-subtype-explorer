@@ -73,6 +73,8 @@ XGBoost confusion matrix (test set, LUAD=0 / LUSC=1):
 | **True LUAD** | 110 | 5 |
 | **True LUSC** | 9 | 102 |
 
+These scores are high because LUAD vs LUSC is a well-separated task: the two subtypes differ strongly in squamous markers such as KRT5 and TP63, so a ROC AUC near 0.98 is expected. Logistic regression scoring almost the same as XGBoost points the same way. The numbers show the pipeline works end to end, not that the model found a hard signal.
+
 ## Data source and licensing
 
 RNA-seq data comes from the GDC TCGA LUAD and LUSC cohorts, downloaded via UCSC Xena (https://xenabrowser.net/). Xena serves GDC-normalized counts in log2(normalized_count + 1) format. Clinical metadata is also from Xena.
