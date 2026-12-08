@@ -26,7 +26,7 @@ jobs:
           - 5432:5432
 
     env:
-      DATABASE_URL: postgresql://lung_user:lung_password@localhost:5432/lung_transcriptomics
+      DATABASE_URL: postgresql+psycopg2://lung_user:lung_password@localhost:5432/lung_transcriptomics
 
     steps:
       - uses: actions/checkout@v4
