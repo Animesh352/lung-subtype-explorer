@@ -1,12 +1,8 @@
 # lung-subtype-explorer
 
-A FastAPI service for exploring TCGA lung cancer RNA-seq data. It serves expression distributions, differential expression results, and a subtype classifier trained on the same data. There is also a small web UI so you can look up any gene without touching the terminal.
+FastAPI service and small web UI for exploring TCGA lung cancer RNA-seq data. You can look up a gene's expression in lung adenocarcinoma (LUAD) and lung squamous cell carcinoma (LUSC), browse differentially expressed genes, and predict the subtype from an expression vector.
 
-## What this does
-
-The TCGA program collected RNA-seq profiles from hundreds of lung adenocarcinoma (LUAD) and lung squamous cell carcinoma (LUSC) patients. This service lets you interactively explore which genes are differentially expressed between the two subtypes, see per-gene expression distributions, and run a subtype prediction from a custom expression vector.
-
-The pipeline that feeds the database runs separately from the web server. Data comes from UCSC Xena, gets ETL'd into PostgreSQL, goes through R-based differential expression analysis (limma), and then XGBoost and logistic regression classifiers are trained on the top DE genes. SHAP values computed after training give a ranked list of the most informative genes, which you can browse on the top genes page.
+The data comes from UCSC Xena and is loaded into PostgreSQL. Differential expression runs in R with limma, and XGBoost and logistic regression classifiers are trained on the top genes. The top genes page ranks genes by SHAP value.
 
 ## Architecture
 
@@ -31,7 +27,7 @@ flowchart TD
     end
 ```
 
-The web server only reads from the database and model directory. All heavy computation (ETL, DE analysis, training) runs as standalone scripts before the server starts.
+ETL, differential expression and training run as separate scripts before the server starts.
 
 ## Classifier details
 
@@ -50,16 +46,14 @@ The XGBoost model is what the `/predict` endpoint serves. Logistic regression is
 
 Metrics are written to `models/v<timestamp>/metrics.json` when you run `make train`. The `data/` and `models/` directories are gitignored; the numbers below are from one training run on the full TCGA LUAD/LUSC cohort.
 
-**Training split:** n_train=903, n_test=226 (stratified 80/20), top 500 DE genes, seed=42, version v20260706_161808.
-
-**5-fold cross-validation on train set (n=903):**
+5-fold cross-validation on the training set (n=903, seed 42):
 
 | Model | CV ROC AUC | CV Accuracy | CV F1 |
 |-------|-----------|-------------|-------|
 | XGBoost | 0.9846 +/- 0.0057 | 0.9424 +/- 0.0102 | 0.9402 +/- 0.0108 |
 | Logistic regression | 0.9779 +/- 0.0104 | 0.9369 +/- 0.0184 | 0.9352 +/- 0.0194 |
 
-**Held-out test set (n=226):**
+Held-out test set (n=226):
 
 | Model | ROC AUC | Accuracy | F1 | Precision | Recall |
 |-------|---------|----------|----|-----------|--------|
@@ -73,15 +67,13 @@ XGBoost confusion matrix (test set, LUAD=0 / LUSC=1):
 | **True LUAD** | 110 | 5 |
 | **True LUSC** | 9 | 102 |
 
-These scores are high because LUAD vs LUSC is a well-separated task: the two subtypes differ strongly in squamous markers such as KRT5 and TP63, so a ROC AUC near 0.98 is expected. Logistic regression scoring almost the same as XGBoost points the same way. The numbers show the pipeline works end to end, not that the model found a hard signal.
+LUAD and LUSC differ strongly in squamous markers such as KRT5 and TP63, so this is an easy classification task and scores this high are expected. Logistic regression does almost as well as XGBoost.
 
-## Data source and licensing
+## Data
 
 RNA-seq data comes from the GDC TCGA LUAD and LUSC cohorts, downloaded via UCSC Xena (https://xenabrowser.net/). Xena serves GDC-normalized counts in log2(normalized_count + 1) format. Clinical metadata is also from Xena.
 
-TCGA data is publicly available but requires agreement to the TCGA Data Use Certification for controlled-access tiers. The gene expression matrices used here are open-access (no dbGaP application needed). When citing, reference the TCGA Research Network and the GDC data portal.
-
-Patient data is never committed to this repository. The `data/` and `models/` directories are gitignored.
+The expression matrices are open access and do not need a dbGaP application. No data is committed to this repo.
 
 ## Reproducing from scratch
 
@@ -127,7 +119,7 @@ Trains StandardScaler + XGBoost and logistic regression pipelines on the top DE 
 make annotate
 ```
 
-Calls MyGene.info for the top DE and SHAP genes and caches results in `gene_annotations`. This makes annotation lookups in the UI fast without hitting the external API on every request.
+Calls MyGene.info for the top DE and SHAP genes and caches results in `gene_annotations`. The UI then reads them from the database.
 
 ### 6. Check it works
 
@@ -138,7 +130,7 @@ curl http://localhost:8000/health
 
 Then open http://localhost:8000 in a browser.
 
-Or run the full pipeline in one shot (after `make up && make migrate`):
+To run the whole pipeline at once (after `make up && make migrate`):
 
 ```bash
 make pipeline
@@ -176,21 +168,9 @@ pytest tests/ -v
 | POST | `/predict` | Predict LUAD/LUSC from a JSON `{gene: log2_value}` feature vector |
 | POST | `/predict/upload` | Predict from a two-column CSV (`gene_symbol,value`) |
 
-## A note on the differential expression approach
+## Differential expression
 
-The Xena expression matrix is already log2(normalized_count + 1), so limma runs directly on these values rather than using limma-voom on raw counts. This is appropriate because limma assumes approximately normal input, which the log transform achieves. The key thing to get right is using `sort.by = "p"` (raw p-value) in `topTable()` rather than `"adj.P.Val"`. Both produce the same gene ranking because Benjamini-Hochberg correction is monotone, but sorting by `adj.P.Val` silently breaks in some versions of limma when there are tied adjusted values.
-
-The DE comparison is LUSC vs LUAD, so positive logFC means higher expression in LUSC and negative means higher in LUAD. The top genes page labels these accordingly.
-
-## What I learned
-
-**RNA-seq normalization.** Raw counts are dominated by library size differences between samples, so any comparison needs normalization. The Xena pipeline uses GDC's normalization (FPKM or similar), and the log2 pseudocount transform stabilizes variance for genes with low counts. The "+1" before taking log avoids undefined log(0) and reduces extreme outliers for low-count genes.
-
-**LUAD vs LUSC biology.** These are both non-small-cell lung cancers but they have different cells of origin. LUAD originates in peripheral glandular cells and is associated with TTF1/NKX2-1 and EGFR/KRAS mutations. LUSC originates in central airway squamous cells and is marked by TP63, KRT5, KRT6, and SOX2 amplification. After training, KRT family members and TP63-related markers consistently ranked as top SHAP discriminators, which matches the biology.
-
-**SHAP for interpretability.** Permutation importance can mislead when features are correlated, because importance splits across correlated predictors. TreeSHAP (what the `shap` library uses for XGBoost) computes exact Shapley values efficiently and distributes credit more fairly. For this dataset the global feature importance (mean |SHAP|) agreed well with published LUAD vs LUSC marker literature.
-
-**FastAPI dependency injection for testing.** Refactoring the database session and httpx client to use `Depends()` and overriding `app.dependency_overrides` in the test fixture made the tests much cleaner. The module-scoped fixture that seeds SQLite once and reuses it for all API tests keeps the suite fast.
+The Xena matrix is already log2(normalized_count + 1), so limma runs on it directly and voom is not used. The comparison is LUSC vs LUAD: positive logFC means higher expression in LUSC. `topTable()` is sorted by raw p-value, which gives the same ranking as the adjusted p-value.
 
 ## Environment variables
 
